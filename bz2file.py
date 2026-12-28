@@ -32,6 +32,10 @@ _STR_TYPES = (str, unicode) if (str is bytes) else (str, bytes)
 # The 'x' mode for open() was introduced in Python 3.3.
 _HAS_OPEN_X_MODE = sys.version_info[:2] >= (3, 3)
 
+# BZ2Decompressor.decompress() grew a max_length argument in Python 3.5, along
+# with the needs_input attribute for driving it.
+_HAS_DECOMPRESS_LIMIT = sys.version_info[:2] >= (3, 5)
+
 _builtin_open = open
 
 
@@ -191,36 +195,53 @@ class BZ2File(io.BufferedIOBase):
             raise io.UnsupportedOperation("The underlying file object "
                                           "does not support seeking")
 
+    # Decompress a block of input. max_length caps how much data a single call
+    # may produce, on interpreters that accept the cap.
+    def _decompress(self, rawblock, max_length):
+        if _HAS_DECOMPRESS_LIMIT:
+            return self._decompressor.decompress(rawblock, max_length)
+        return self._decompressor.decompress(rawblock)
+
+    # False while the decompressor still holds input that it has not expanded
+    # yet, in which case it must be fed b"" instead of another raw block.
+    def _needs_input(self):
+        if not _HAS_DECOMPRESS_LIMIT:
+            return True
+        return self._decompressor.eof or self._decompressor.needs_input
+
     # Fill the readahead buffer if it is empty. Returns False on EOF.
-    def _fill_buffer(self):
+    def _fill_buffer(self, max_length=_BUFFER_SIZE):
         if self._mode == _MODE_READ_EOF:
             return False
         # Depending on the input data, our call to the decompressor may not
         # return any data. In this case, try again after reading another block.
         while self._buffer_offset == len(self._buffer):
-            rawblock = (self._decompressor.unused_data or
-                        self._fp.read(_BUFFER_SIZE))
+            if not self._needs_input():
+                rawblock = b""
+            else:
+                rawblock = (self._decompressor.unused_data or
+                            self._fp.read(_BUFFER_SIZE))
 
-            if not rawblock:
-                try:
-                    self._decompressor.decompress(b"")
-                except EOFError:
-                    # End-of-stream marker and end of file. We're good.
-                    self._mode = _MODE_READ_EOF
-                    self._size = self._pos
-                    return False
-                else:
-                    # Problem - we were expecting more compressed data.
-                    raise EOFError("Compressed file ended before the "
-                                   "end-of-stream marker was reached")
+                if not rawblock:
+                    try:
+                        self._decompressor.decompress(b"")
+                    except EOFError:
+                        # End-of-stream marker and end of file. We're good.
+                        self._mode = _MODE_READ_EOF
+                        self._size = self._pos
+                        return False
+                    else:
+                        # Problem - we were expecting more compressed data.
+                        raise EOFError("Compressed file ended before the "
+                                       "end-of-stream marker was reached")
 
             try:
-                self._buffer = self._decompressor.decompress(rawblock)
+                self._buffer = self._decompress(rawblock, max_length)
             except EOFError:
                 # Continue to next stream.
                 self._decompressor = BZ2Decompressor()
                 try:
-                    self._buffer = self._decompressor.decompress(rawblock)
+                    self._buffer = self._decompress(rawblock, max_length)
                 except IOError:
                     # Trailing data isn't a valid bzip2 stream. We're done here.
                     self._mode = _MODE_READ_EOF
@@ -236,8 +257,12 @@ class BZ2File(io.BufferedIOBase):
         self._buffer = self._buffer[self._buffer_offset:]
         self._buffer_offset = 0
 
+        # A caller that wants the whole stream gains nothing from expanding it
+        # a buffer at a time; one that is only skipping forward does.
+        max_length = -1 if return_data else _BUFFER_SIZE
+
         blocks = []
-        while self._fill_buffer():
+        while self._fill_buffer(max_length):
             if return_data:
                 blocks.append(self._buffer)
             self._pos += len(self._buffer)
