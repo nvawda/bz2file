@@ -161,6 +161,23 @@ class BZ2FileTest(BaseTest):
         with BZ2File(self.filename) as bz2f:
             self.assertEqual(bz2f.read(100), self.TEXT[:100])
 
+    def testReadSizedFromHighlyCompressedFile(self):
+        # A few hundred bytes of bzip2 can hold hundreds of megabytes of
+        # zeros, so a sized read must not expand the whole stream at once.
+        if not bz2file._HAS_DECOMPRESS_LIMIT:
+            return
+        compressor = bz2.BZ2Compressor(9)
+        blocks = [compressor.compress(b"\0" * (1 << 20)) for i in range(16)]
+        blocks.append(compressor.flush())
+        data = b"".join(blocks)
+        with BZ2File(BytesIO(data)) as bz2f:
+            self.assertEqual(bz2f.read(1), b"\0")
+            self.assertTrue(len(bz2f.peek()) <= bz2file._BUFFER_SIZE)
+            self.assertTrue(len(bz2f.read1()) <= bz2file._BUFFER_SIZE)
+            self.assertEqual(bz2f.read(100), b"\0" * 100)
+        with BZ2File(BytesIO(data)) as bz2f:
+            self.assertEqual(len(bz2f.read()), 16 << 20)
+
     def testPeek(self):
         self.createTempFile()
         with BZ2File(self.filename) as bz2f:
