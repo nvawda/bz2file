@@ -248,6 +248,12 @@ class BZ2File(io.BufferedIOBase):
     # Read a block of up to n bytes.
     # If return_data is false, consume the data without returning it.
     def _read_block(self, n, return_data=True):
+        # seek() asks for a negative count when the target position lies
+        # before the start of the stream. There is nothing to skip in that
+        # case, and going ahead would move _buffer_offset outside _buffer.
+        if n <= 0:
+            return b"" if return_data else None
+
         # If we have enough data buffered, return immediately.
         end = self._buffer_offset + n
         if end <= len(self._buffer):

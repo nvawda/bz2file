@@ -366,6 +366,20 @@ class BZ2FileTest(BaseTest):
             self.assertEqual(bz2f.tell(), 0)
             self.assertEqual(bz2f.read(), self.TEXT * 2)
 
+    def testSeekPreStartSizedRead(self):
+        self.createTempFile()
+        with BZ2File(self.filename) as bz2f:
+            bz2f.seek(-150)
+            self.assertEqual(bz2f.tell(), 0)
+            self.assertEqual(bz2f.read(100), self.TEXT[:100])
+
+    def testSeekPreStartFromEndSizedRead(self):
+        self.createTempFile()
+        with BZ2File(self.filename) as bz2f:
+            bz2f.seek(-(len(self.TEXT) + 150), 2)
+            self.assertEqual(bz2f.tell(), 0)
+            self.assertEqual(bz2f.read(100), self.TEXT[:100])
+
     def testFileno(self):
         self.createTempFile()
         with open(self.filename, 'rb') as rawf:
